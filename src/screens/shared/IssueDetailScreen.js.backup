@@ -1,0 +1,237 @@
+import React, { useState, useEffect } from 'react';
+import { View, Text, StyleSheet, SafeAreaView, ScrollView, TouchableOpacity, Image, Alert, TextInput } from 'react-native';
+import { Picker } from '@react-native-picker/picker';
+import { useAuth } from '../../contexts/AuthContext';
+import { useTranslation } from '../../hooks/useTranslation';
+import { issueService, mediaService, messageService } from '../../services/api';
+import { COLORS, ISSUE_STATUS } from '../../config/constants';
+import IssueMap from '../../components/Map/IssueMap';
+
+export default function IssueDetailScreen({ route, navigation }) {
+  const { issueId } = route.params;
+  const [issue, setIssue] = useState(null);
+  const [media, setMedia] = useState([]);
+  const [messages, setMessages] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [newStatus, setNewStatus] = useState('');
+  const [newMessage, setNewMessage] = useState('');
+  const { profile, isGovernment } = useAuth();
+  const { t } = useTranslation();
+
+  useEffect(() => {
+    loadIssueDetails();
+  }, [issueId]);
+
+  const loadIssueDetails = async () => {
+    setLoading(true);
+    try {
+      const [issueData, mediaData, messagesData] = await Promise.all([
+        issueService.getIssueById(issueId),
+        mediaService.getIssueMedia(issueId),
+        messageService.getIssueMessages(issueId),
+      ]);
+
+      setIssue(issueData);
+      setMedia(mediaData);
+      setMessages(messagesData);
+      setNewStatus(issueData.status);
+    } catch (error) {
+      console.error('Error loading issue details:', error);
+      Alert.alert(t('common.error'), 'Failed to load issue details');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleUpdateStatus = async () => {
+    if (!isGovernment || newStatus === issue.status) return;
+
+    try {
+      await issueService.updateIssue(issueId, { status: newStatus });
+      Alert.alert(t('common.success'), t('government.statusUpdated'));
+      loadIssueDetails();
+    } catch (error) {
+      Alert.alert(t('common.error'), error.message);
+    }
+  };
+
+  const handleSendMessage = async () => {
+    if (!newMessage.trim()) return;
+
+    try {
+      await messageService.sendMessage({
+        issue_id: issueId,
+        sender_id: profile.id,
+        message: newMessage,
+        message_type: isGovernment ? 'government_response' : 'user_query',
+        language: profile.preferred_language,
+      });
+
+      setNewMessage('');
+      Alert.alert(t('common.success'), t('government.messageSent'));
+      loadIssueDetails();
+    } catch (error) {
+      Alert.alert(t('common.error'), error.message);
+    }
+  };
+
+  if (loading || !issue) {
+    return (
+      <SafeAreaView style={styles.container}>
+        <Text style={styles.loadingText}>{t('common.loading')}</Text>
+      </SafeAreaView>
+    );
+  }
+
+  const getStatusColor = (status) => {
+    const colors = {
+      [ISSUE_STATUS.OPEN]: COLORS.error,
+      [ISSUE_STATUS.IN_PROGRESS]: COLORS.warning,
+      [ISSUE_STATUS.RESOLVED]: COLORS.success,
+      [ISSUE_STATUS.CLOSED]: COLORS.textSecondary,
+    };
+    return colors[status] || COLORS.textSecondary;
+  };
+
+  return (
+    <SafeAreaView style={styles.container}>
+      <ScrollView style={styles.content}>
+        <View style={styles.header}>
+          <View style={[styles.statusBadge, { backgroundColor: getStatusColor(issue.status) }]}>
+            <Text style={styles.statusText}>{t(`issues.status.${issue.status}`)}</Text>
+          </View>
+          <Text style={styles.date}>{new Date(issue.created_at).toLocaleDateString()}</Text>
+        </View>
+
+        <Text style={styles.category}>{t(`issues.categories.${issue.category}`)}</Text>
+        <Text style={styles.description}>{issue.description}</Text>
+
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>{t('issues.location')}</Text>
+          <View style={styles.mapContainer}>
+            <IssueMap
+              issues={[issue]}
+              selectedLocation={{
+                latitude: parseFloat(issue.latitude),
+                longitude: parseFloat(issue.longitude),
+              }}
+              showUserLocation={false}
+            />
+          </View>
+          <Text style={styles.address}>{issue.address || `${issue.latitude}, ${issue.longitude}`}</Text>
+        </View>
+
+        {media.length > 0 && (
+          <View style={styles.section}>
+            <Text style={styles.sectionTitle}>{t('issues.photos')}</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.mediaScroll}>
+              {media.filter(m => m.file_type === 'image').map((item) => (
+                <Image key={item.id} source={{ uri: item.file_url }} style={styles.mediaImage} />
+              ))}
+            </ScrollView>
+          </View>
+        )}
+
+        {!issue.anonymous && issue.reporter && isGovernment && (
+          <View style={styles.section}>
+            <Text style={styles.sectionTitle}>{t('government.reporterDetails')}</Text>
+            <View style={styles.reporterCard}>
+              <Text style={styles.reporterName}>{issue.reporter.name}</Text>
+              <Text style={styles.reporterInfo}>{issue.reporter.phone}</Text>
+              <Text style={styles.reporterInfo}>{issue.reporter.email}</Text>
+              <Text style={styles.reporterInfo}>{issue.reporter.area}</Text>
+            </View>
+          </View>
+        )}
+
+        {isGovernment && (
+          <View style={styles.section}>
+            <Text style={styles.sectionTitle}>{t('issues.updateStatus')}</Text>
+            <View style={styles.pickerContainer}>
+              <Picker
+                selectedValue={newStatus}
+                onValueChange={setNewStatus}
+                style={styles.picker}
+              >
+                {Object.values(ISSUE_STATUS).map((status) => (
+                  <Picker.Item key={status} label={t(`issues.status.${status}`)} value={status} />
+                ))}
+              </Picker>
+            </View>
+            {newStatus !== issue.status && (
+              <TouchableOpacity style={styles.updateButton} onPress={handleUpdateStatus}>
+                <Text style={styles.updateButtonText}>{t('issues.updateStatus')}</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        )}
+
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>{t('issues.statusHistory')}</Text>
+          {messages.map((message) => (
+            <View key={message.id} style={styles.messageCard}>
+              <View style={styles.messageHeader}>
+                <Text style={styles.messageSender}>{message.sender?.name}</Text>
+                <Text style={styles.messageDate}>{new Date(message.created_at).toLocaleString()}</Text>
+              </View>
+              <Text style={styles.messageText}>{message.message}</Text>
+            </View>
+          ))}
+        </View>
+
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>{t('issues.addResponse')}</Text>
+          <TextInput
+            style={styles.messageInput}
+            placeholder={t('issues.sendMessage')}
+            value={newMessage}
+            onChangeText={setNewMessage}
+            multiline
+            numberOfLines={3}
+          />
+          <TouchableOpacity
+            style={[styles.sendButton, !newMessage.trim() && styles.sendButtonDisabled]}
+            onPress={handleSendMessage}
+            disabled={!newMessage.trim()}
+          >
+            <Text style={styles.sendButtonText}>{t('issues.sendMessage')}</Text>
+          </TouchableOpacity>
+        </View>
+      </ScrollView>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: COLORS.background },
+  content: { flex: 1, padding: 20 },
+  loadingText: { textAlign: 'center', marginTop: 50, fontSize: 16, color: COLORS.textSecondary },
+  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 },
+  statusBadge: { paddingHorizontal: 16, paddingVertical: 8, borderRadius: 16 },
+  statusText: { color: '#FFFFFF', fontSize: 14, fontWeight: '600' },
+  date: { fontSize: 14, color: COLORS.textSecondary },
+  category: { fontSize: 20, fontWeight: 'bold', color: COLORS.text, marginBottom: 8 },
+  description: { fontSize: 16, color: COLORS.text, marginBottom: 24, lineHeight: 24 },
+  section: { marginBottom: 24 },
+  sectionTitle: { fontSize: 18, fontWeight: 'bold', color: COLORS.text, marginBottom: 12 },
+  mapContainer: { height: 200, borderRadius: 12, overflow: 'hidden', marginBottom: 8 },
+  address: { fontSize: 14, color: COLORS.textSecondary },
+  mediaScroll: { flexGrow: 0 },
+  mediaImage: { width: 150, height: 150, borderRadius: 12, marginRight: 12 },
+  reporterCard: { backgroundColor: COLORS.surface, padding: 16, borderRadius: 12, borderWidth: 1, borderColor: COLORS.border },
+  reporterName: { fontSize: 18, fontWeight: 'bold', color: COLORS.text, marginBottom: 8 },
+  reporterInfo: { fontSize: 14, color: COLORS.textSecondary, marginBottom: 4 },
+  pickerContainer: { backgroundColor: COLORS.surface, borderRadius: 12, borderWidth: 1, borderColor: COLORS.border, overflow: 'hidden', marginBottom: 12 },
+  picker: { height: 50 },
+  updateButton: { backgroundColor: COLORS.primary, padding: 16, borderRadius: 12, alignItems: 'center' },
+  updateButtonText: { color: '#FFFFFF', fontSize: 16, fontWeight: '600' },
+  messageCard: { backgroundColor: COLORS.surface, padding: 12, borderRadius: 12, marginBottom: 8, borderWidth: 1, borderColor: COLORS.border },
+  messageHeader: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8 },
+  messageSender: { fontSize: 14, fontWeight: '600', color: COLORS.text },
+  messageDate: { fontSize: 12, color: COLORS.textSecondary },
+  messageText: { fontSize: 14, color: COLORS.text },
+  messageInput: { backgroundColor: COLORS.surface, padding: 16, borderRadius: 12, borderWidth: 1, borderColor: COLORS.border, fontSize: 16, minHeight: 80, textAlignVertical: 'top', marginBottom: 12 },
+  sendButton: { backgroundColor: COLORS.primary, padding: 16, borderRadius: 12, alignItems: 'center' },
+  sendButtonDisabled: { backgroundColor: COLORS.border },
+  sendButtonText: { color: '#FFFFFF', fontSize: 16, fontWeight: '600' },
+});
